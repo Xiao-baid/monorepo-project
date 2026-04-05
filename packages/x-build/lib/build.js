@@ -65,20 +65,30 @@ async function build(options = {}) {
       external: Object.keys(pkg.dependencies || {}).concat(Object.keys(pkg.peerDependencies || {}))
     });
 
-    // 输出CJS格式
-    await bundle.write({
+    // 共享的输出配置
+    const cjsOutputOptions = {
       file: path.join(outputDir, 'index.js'),
       format: 'cjs',
       exports: 'named',
-      sourcemap: true
-    });
+      sourcemap: true,
+      banner: options.banner || undefined
+    };
 
-    // 输出ESM格式
-    await bundle.write({
+    const esmOutputOptions = {
       file: path.join(outputDir, 'index.esm.js'),
       format: 'esm',
-      sourcemap: true
-    });
+      sourcemap: true,
+      banner: options.banner || undefined
+    };
+
+    // 输出CJS格式
+    await bundle.write(cjsOutputOptions);
+
+    // 输出ESM格式
+    await bundle.write(esmOutputOptions);
+
+    // 关闭bundle释放资源
+    await bundle.close();
 
     // 监听模式
     if (options.watch) {
@@ -88,8 +98,26 @@ async function build(options = {}) {
       const { watch } = require('fs');
       const srcDir = path.join(cwd, 'src');
 
-      watch(srcDir, { recursive: true }, async (eventType, filename) => {
-        if (filename) {
+      // 防抖定时器和构建锁，防止并发构建导致竞态条件
+      let debounceTimer = null;
+      let isBuilding = false;
+
+      watch(srcDir, { recursive: true }, (eventType, filename) => {
+        if (!filename) return;
+
+        // 使用防抖，避免单次文件保存触发多次构建
+        if (debounceTimer) {
+          clearTimeout(debounceTimer);
+        }
+
+        debounceTimer = setTimeout(async () => {
+          // 如果正在构建中，跳过本次构建
+          if (isBuilding) {
+            console.log(chalk.yellow('构建进行中，跳过本次触发'));
+            return;
+          }
+
+          isBuilding = true;
           console.log(chalk.blue(`检测到文件变更: ${filename}`));
           try {
             // 创建新bundle
@@ -100,25 +128,21 @@ async function build(options = {}) {
             });
 
             // 输出CJS格式
-            await newBundle.write({
-              file: path.join(outputDir, 'index.js'),
-              format: 'cjs',
-              exports: 'named',
-              sourcemap: true
-            });
+            await newBundle.write(cjsOutputOptions);
 
             // 输出ESM格式
-            await newBundle.write({
-              file: path.join(outputDir, 'index.esm.js'),
-              format: 'esm',
-              sourcemap: true
-            });
+            await newBundle.write(esmOutputOptions);
+
+            // 关闭bundle释放资源
+            await newBundle.close();
 
             console.log(chalk.green('重新构建成功'));
           } catch (error) {
             console.error(chalk.red('重新构建失败:'), error);
+          } finally {
+            isBuilding = false;
           }
-        }
+        }, 200);
       });
     }
 
